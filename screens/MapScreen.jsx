@@ -1,9 +1,13 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { allowRoads, roadSource } from '../services/street';
+import { errorText, supportId } from '../services/reliability';
+import { readRoutePlan, roadLength, routeNotice } from '../utils/routePlan';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   StyleSheet,
   Alert,
   ActivityIndicator,
+  Linking,
   TouchableOpacity,
   Text,
   Animated,
@@ -13,12 +17,15 @@ import {
 import MapView, { Marker, Polyline, Callout } from 'react-native-maps';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import axios from 'axios';
-import * as Location from 'expo-location';
+import * as Location from '../services/location';
 import restaurantImages from '../data/restaurants.json';
 
+import { API_BASE_URL, IS_MAIN_DEMO, IS_LOCAL } from '../services/apiConfig';
+import apiClient, {chatbotAPI} from '../services/flaskApi';
 
-
-const BACKEND_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
+const DEFAULT_REGION = {latitude:10.772357,longitude:106.697882,latitudeDelta:0.05,longitudeDelta:0.05};
+const mapClient = IS_MAIN_DEMO || IS_LOCAL ? apiClient : axios;
+const BACKEND_BASE_URL = IS_MAIN_DEMO || IS_LOCAL ? '' : API_BASE_URL;
 
 // Optional: map backend pinColor -> native pinColor (string/hex)
 const PIN_COLORS = {
@@ -32,6 +39,8 @@ const PIN_COLORS = {
 export default function MapScreen({ navigation, route }) {
   const [userLocation, setUserLocation] = useState(null);
   const [destination, setDestination] = useState(null);
+  const routeGeneration = useRef(0);
+  const [retrying, setRetrying] = useState(false);
   const [routeCoords, setRouteCoords] = useState([]);
   const [mapRegion, setMapRegion] = useState(null);
   const [showSearchHereButton, setShowSearchHereButton] = useState(false);
@@ -79,7 +88,22 @@ export default function MapScreen({ navigation, route }) {
   const hamburgerTop = searchTop + searchHeight + 6;
 
   const mapRef = useRef(null);
+  const [panelHeight, setPanelHeight] = useState(0);
+  const fitPlan = useCallback(() => {
+    if (!routePlan || !routePlanMarkers.length) return;
+    const bounds = [...routeCoords, ...routePlanMarkers.map(({latitude, longitude}) => ({latitude, longitude}))];
+    if (routePlan.has_origin && routePlan.originalOrigin) {
+      const {lat, lon} = routePlan.originalOrigin;
+      bounds.push({latitude:lat, longitude:lon});
+    }
+    mapRef.current?.fitToCoordinates(bounds, {
+      edgePadding:{top:100, right:50, bottom:Math.max(100, panelHeight + 48), left:50},
+      animated:true,
+    });
+  }, [routePlan, routePlanMarkers, routeCoords, panelHeight]);
+  useEffect(fitPlan, [fitPlan]);
   const findImageFromRestaurants = (place) => {
+    if (IS_LOCAL) return place?.image_url || null;
     if (!place?.name) return null;
 
     const placeName = place.name.toLowerCase();
@@ -96,9 +120,9 @@ export default function MapScreen({ navigation, route }) {
   };
 
   // ===== BACKEND API: FETCH FILTERED LOCATIONS =====
-  const fetchFilteredLocations = async (customCenter = null) => {
+  const fetchFilteredLocations = useCallback(async (customCenter = null) => {
     const seq = ++fetchSeqRef.current;
-    const centerToUse = customCenter || searchCenter || userLocation;
+    const centerToUse = customCenter || searchCenter || userLocation || (IS_LOCAL ? DEFAULT_REGION : null);
 
     if (!centerToUse) {
       Alert.alert('Lỗi', 'Vui lòng bật định vị trước');
@@ -128,9 +152,8 @@ export default function MapScreen({ navigation, route }) {
         limit: filterLimit,
       };
 
-      console.log('📤 Sending filter request to backend:', requestBody);
 
-      const response = await axios.post(`${BACKEND_BASE_URL}/map/filter`, requestBody, {
+      const response = await mapClient.post(`${BACKEND_BASE_URL}/map/filter`, requestBody, {
         timeout: 8000,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -139,7 +162,6 @@ export default function MapScreen({ navigation, route }) {
       if (seq !== fetchSeqRef.current) return;
 
       if (response.data.success) {
-        console.log(`✅ Received ${response.data.total} restaurants from backend`);
 
         // IMPORTANT: setRestaurants FIRST, then setSearchId
         setRestaurants(response.data.places || []);
@@ -151,14 +173,15 @@ export default function MapScreen({ navigation, route }) {
       }
     } catch (error) {
       if (seq !== fetchSeqRef.current) return;
-      console.error('❌ Backend filter error:', error.message);
       Alert.alert('Lỗi kết nối', `Không thể kết nối đến server: ${error.message}`);
       setRestaurants([]);
       setSearchId(Date.now());
     } finally {
       if (seq === fetchSeqRef.current) setLoadingRestaurants(false);
     }
-  };
+  }, [searchCenter, userLocation, filterRadius, filterMinPrice, filterMaxPrice,
+    filterMinRating, filterMaxRating, filterTags, filterLimit,
+    chkDry, chkSoup, chkVegetarian, chkSalty, chkSeafood]);
 
   // ===== MENU =====
   const openMenu = () => {
@@ -213,169 +236,160 @@ export default function MapScreen({ navigation, route }) {
     setChkAll(chkDry && chkSoup && chkVegetarian && chkSalty && next);
   };
 
-  // ===== INIT LOCATION =====
+  // A denied or slow GPS fix must not leave the Map tab spinning.
+  const [located, setLocated] = useState(false);
   useEffect(() => {
+    let current = true;
     (async () => {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Lỗi', 'Quyền truy cập vị trí bị từ chối');
-        return;
+      try {
+        const {status} = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const {coords} = await Location.getCurrentPositionAsync({});
+          if (current) setUserLocation({
+            latitude:coords.latitude, longitude:coords.longitude,
+            latitudeDelta:0.05, longitudeDelta:0.05,
+          });
+        }
+      } catch {
+        // The user can still pan the map and choose a search centre.
+      } finally {
+        if (current) setLocated(true);
       }
-
-      const { coords } = await Location.getCurrentPositionAsync({});
-      const userRegion = {
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-        latitudeDelta: 0.05,
-        longitudeDelta: 0.05,
-      };
-      setUserLocation(userRegion);
     })();
+    const invalidate = () => { current=false; routeGeneration.current++; };
+    return invalidate;
   }, []);
 
-  // Fetch restaurants when location / filters change
+  // The filter callback is stable until a filter or the centre changes.
   useEffect(() => {
-    if (userLocation) fetchFilteredLocations();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    userLocation,
-    filterRadius,
-    filterMinPrice,
-    filterMaxPrice,
-    filterMinRating,
-    filterMaxRating,
-    filterTags,
-    chkDry,
-    chkSoup,
-    chkVegetarian,
-    chkSalty,
-    chkSeafood,
-  ]);
+    if (located && (IS_LOCAL || userLocation)) fetchFilteredLocations();
+    const invalidate = () => { fetchSeqRef.current++; };
+    return invalidate;
+  }, [fetchFilteredLocations,located,userLocation]);
 
   // ===== DESTINATION FROM DETAIL =====
   useEffect(() => {
-    if (route.params?.destination && userLocation) {
-      console.log('📍 Received destination from RestaurantDetail:', route.params.destination);
+    if (IS_LOCAL && located && route.params?.destination) {
+      const target = route.params.destination;
+      const region = {...DEFAULT_REGION,...target};
+      cancelNavigation();
+      setDestination(target);
+      setSearchCenter(region);
+      mapRef.current?.animateToRegion(region, 450);
+      navigation.setParams({destination:undefined});
+      if (!userLocation) Alert.alert('Vị trí quán', 'Đã đánh dấu điểm đến. Cần quyền vị trí để chỉ đường.');
+      return;
+    }
+    if (!IS_LOCAL && route.params?.destination && userLocation && !route.params?.routePlan) {
+      routeGeneration.current++;
+      setRoutePlan(null);
+      setRoutePlanMarkers([]);
+      setRouteCoords([]);
       setDestination(route.params.destination);
       navigation.setParams({ destination: undefined });
     }
-  }, [route.params?.destination, userLocation, navigation]);
+  }, [route.params?.destination, route.params?.routePlan, userLocation, navigation, located]);
 
   // ===== ROUTE PLAN FROM CHAT =====
   useEffect(() => {
-    if (route.params?.routePlan) {
-      const plan = route.params.routePlan;
-
-      if (!plan.route || plan.route.length === 0) {
-        Alert.alert('Lỗi', 'Lộ trình không có dữ liệu');
-        return;
-      }
-
+    const plan = route.params?.routePlan;
+    if (!plan) return;
+    setRetrying(false);
+    routeGeneration.current++;
+    setDestination(null);
+    setRouteCoords([]);
+    setRoutePlan(null);
+    setRoutePlanMarkers([]);
+    try {
+      const { markers, line } = readRoutePlan(plan);
       setRoutePlan(plan);
-
-      const markers = plan.route.map((stop, index) => {
-        const lat = stop.latitude || stop.coordinates?.lat;
-        const lon = stop.longitude || stop.coordinates?.lon;
-
-        return {
-          id: stop.id || stop.restaurant_id,
-          name: stop.name,
-          latitude: lat,
-          longitude: lon,
-          order: stop.order || index + 1,
-          distance: stop.distance_from_previous || 0,
-        };
-      });
-
-      const validMarkers = markers.filter((m) => m.latitude && m.longitude);
-      if (validMarkers.length === 0) {
-        Alert.alert('Lỗi Tọa Độ', 'Backend không trả về tọa độ hợp lệ cho các quán.');
-        return;
-      }
-
-      setRoutePlanMarkers(validMarkers);
-
-      if (plan.route_coordinates && plan.route_coordinates.length > 0) {
-        let routeCoordinates = plan.route_coordinates;
-
-        if (Array.isArray(routeCoordinates[0])) routeCoordinates = routeCoordinates.flat();
-
-        const formattedCoords = routeCoordinates.map((coord) => {
-          if (coord.latitude && coord.longitude) return coord;
-          if (coord.lat && coord.lon) return { latitude: coord.lat, longitude: coord.lon };
-          return coord;
-        });
-
-        setRouteCoords(formattedCoords);
-
-        if (mapRef.current) {
-          setTimeout(() => {
-            mapRef.current?.fitToCoordinates(formattedCoords, {
-              edgePadding: { top: 100, right: 50, bottom: 100, left: 50 },
-              animated: true,
-            });
-          }, 500);
-        }
-      } else {
-        if (mapRef.current && validMarkers.length > 0) {
-          const markerCoords = validMarkers.map((m) => ({
-            latitude: m.latitude,
-            longitude: m.longitude,
-          }));
-          setTimeout(() => {
-            mapRef.current?.fitToCoordinates(markerCoords, {
-              edgePadding: { top: 100, right: 50, bottom: 100, left: 50 },
-              animated: true,
-            });
-          }, 500);
+      setRoutePlanMarkers(markers);
+      setRouteCoords(line);
+      if (IS_LOCAL) {
+        setSearchCenter(null);
+        if (plan.has_origin && plan.originalOrigin) {
+          setUserLocation({latitude:plan.originalOrigin.lat, longitude:plan.originalOrigin.lon,
+            latitudeDelta:0.05, longitudeDelta:0.05});
         }
       }
-
-      navigation.setParams({ routePlan: undefined });
+    } catch (error) {
+      Alert.alert('Lỗi lộ trình', error.message);
+    } finally {
+      navigation.setParams({ routePlan: undefined, destination: undefined });
     }
   }, [route.params?.routePlan, navigation]);
 
   // ===== AUTO-FETCH ROUTE =====
   useEffect(() => {
-    if (destination && userLocation) fetchRouteFromBackend();
+    if (destination && userLocation && !route.params?.routePlan) fetchRouteFromBackend();
+    const invalidate = () => { routeGeneration.current++; };
+    return invalidate;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [destination]);
 
   const fetchRouteFromBackend = async () => {
+    const generation=++routeGeneration.current;
     if (!userLocation || !destination) {
       Alert.alert('Lỗi', 'Vui lòng chọn điểm đến');
       return;
     }
 
-    if (
-      Math.abs(userLocation.latitude - destination.latitude) < 0.0001 &&
-      Math.abs(userLocation.longitude - destination.longitude) < 0.0001
-    ) {
-      Alert.alert('Lỗi', 'Vị trí hiện tại và điểm đến quá gần');
-      return;
-    }
-
     try {
+      const origin = IS_LOCAL ? await Location.routeOrigin()
+        : {lat:userLocation.latitude, lon:userLocation.longitude};
+      if (generation !== routeGeneration.current) return;
+      if (!origin) {
+        Alert.alert('Vị trí quán', 'Đã đánh dấu điểm đến. Cần quyền vị trí để chỉ đường.');
+        return;
+      }
+      if (
+        Math.abs(origin.lat - destination.latitude) < 0.0001 &&
+        Math.abs(origin.lon - destination.longitude) < 0.0001
+      ) {
+        Alert.alert('Lỗi', 'Vị trí hiện tại và điểm đến quá gần');
+        return;
+      }
+      const source = IS_LOCAL ? await roadSource(true, () => generation === routeGeneration.current) : null;
+      if (IS_LOCAL && !source) {
+        if (generation === routeGeneration.current) Alert.alert('Vị trí quán','Đã đánh dấu điểm đến. Chưa bật chỉ đường theo đường phố.');
+        return;
+      }
+      if (generation !== routeGeneration.current) return;
       const requestBody = {
-        start_lat: userLocation.latitude,
-        start_lon: userLocation.longitude,
+        ...(IS_LOCAL ? {external:source === 'tomtom'} : {}),
+        start_lat: origin.lat,
+        start_lon: origin.lon,
         end_lat: destination.latitude,
         end_lon: destination.longitude,
       };
 
-      const response = await axios.post(`${BACKEND_BASE_URL}/get-route`, requestBody, {
-        timeout: 12000,
+      const response = await mapClient.post(`${BACKEND_BASE_URL}/get-route`, requestBody, {
+        timeout: 7000,
         headers: { 'Content-Type': 'application/json' },
       });
 
-      if (response.data.success) {
-        setRouteCoords(response.data.coordinates || []);
+      if (generation!==routeGeneration.current) return;
+      const points = response.data.coordinates;
+      if (response.data.success && Array.isArray(points) && points.length >= 2 &&
+          points.every(p => Number.isFinite(p?.latitude) && Math.abs(p.latitude) <= 90 &&
+            Number.isFinite(p?.longitude) && Math.abs(p.longitude) <= 180)) {
+        setRouteCoords(points);
+        mapRef.current?.fitToCoordinates(points, {
+          edgePadding:{top:100,left:50,bottom:80,right:50}, animated:true,
+        });
       } else {
-        Alert.alert('Lỗi', response.data.message || 'Không thể tính toán tuyến đường');
-        setRouteCoords([]);
+        const failure = new Error(response.data.message || 'Chưa có đường đi.');
+        failure.requestId = supportId(response);
+        throw failure;
       }
     } catch (error) {
-      Alert.alert('Lỗi kết nối', `Không thể lấy chỉ đường: ${error.message}`);
+      if (generation!==routeGeneration.current) return;
+      Alert.alert('Lỗi kết nối', errorText(error, 'Không thể lấy chỉ đường.'), [
+        {text:'Đóng',style:'cancel'},
+        {text:'Thử lại',onPress:() => {
+          if (generation === routeGeneration.current) fetchRouteFromBackend();
+        }},
+      ]);
       setRouteCoords([]);
     }
   };
@@ -392,6 +406,9 @@ export default function MapScreen({ navigation, route }) {
         region.longitude
       );
       setShowSearchHereButton(distance > 0.5);
+    } else if (IS_LOCAL) {
+      const center = searchCenter || DEFAULT_REGION;
+      setShowSearchHereButton(calculateDistance(center.latitude,center.longitude,region.latitude,region.longitude)>0.25);
     }
   };
 
@@ -412,14 +429,15 @@ export default function MapScreen({ navigation, route }) {
   // ===== SEARCH HERE =====
   const handleSearchHere = () => {
     if (!mapRegion) return;
+    if (IS_LOCAL) cancelNavigation();
     setSearchCenter(mapRegion);
     setShowSearchHereButton(false);
-    fetchFilteredLocations(mapRegion);
   };
 
   // ===== RESET TO USER LOCATION =====
   const handleResetToUserLocation = () => {
     if (userLocation && mapRef.current) {
+      if (IS_LOCAL) cancelNavigation();
       setSearchCenter(null);
       setShowSearchHereButton(false);
 
@@ -428,12 +446,40 @@ export default function MapScreen({ navigation, route }) {
       setSearchId(Date.now());
 
       mapRef.current.animateToRegion(userLocation, 500);
-      fetchFilteredLocations(userLocation);
+    }
+  };
+
+  const retryPlan = async () => {
+    if (!routePlan || retrying) return;
+    const generation = ++routeGeneration.current;
+    setRetrying(true);
+    try {
+      const ids = routePlanMarkers.map(marker => marker.id);
+      const origin = IS_LOCAL ? routePlan.originalOrigin : routePlan.has_origin && userLocation
+        ? {lat:userLocation.latitude, lon:userLocation.longitude} : null;
+      const external = IS_LOCAL && await allowRoads(!!origin, () => generation === routeGeneration.current);
+      if (generation !== routeGeneration.current) return;
+      const plan = IS_LOCAL
+        ? await chatbotAPI.createRoute(ids, origin, {external, preserveOrder:true})
+        : await chatbotAPI.createRoute(ids, origin);
+      if (generation !== routeGeneration.current) return;
+      const { markers, line } = readRoutePlan(plan);
+      setRoutePlan(plan);
+      setRoutePlanMarkers(markers);
+      setRouteCoords(line);
+    } catch (error) {
+      if (generation === routeGeneration.current) {
+        Alert.alert('Lỗi lộ trình', errorText(error,'Chưa thể tải lại lộ trình.'));
+      }
+    } finally {
+      if (generation === routeGeneration.current) setRetrying(false);
     }
   };
 
   // ===== CLEAR NAVIGATION =====
   const cancelNavigation = () => {
+    routeGeneration.current++;
+    setRetrying(false);
     setRouteCoords([]);
     setDestination(null);
     setRoutePlan(null);
@@ -456,18 +502,21 @@ export default function MapScreen({ navigation, route }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      {userLocation ? (
+      {userLocation || routePlanMarkers.length || (IS_LOCAL && located) ? (
         <MapView
           ref={mapRef}
+          onMapReady={fitPlan}
+          onUserLocationChange={IS_LOCAL && userLocation
+            ? event => Location.rememberMapFix(event.nativeEvent?.coordinate) : undefined}
           style={styles.map}
-          initialRegion={userLocation}
-          showsUserLocation
+          initialRegion={userLocation ?? {...DEFAULT_REGION,...routePlanMarkers[0]}}
+          showsUserLocation={!IS_MAIN_DEMO && !!userLocation}
           showsPointsOfInterest={false}
           onRegionChangeComplete={handleRegionChangeComplete}
         >
           {destination && <Marker coordinate={destination} title="Điểm đến" pinColor="red" />}
 
-          {searchCenter && (
+          {searchCenter && !(IS_LOCAL && destination) && (
             <Marker
               key="search-center"
               coordinate={searchCenter}
@@ -481,18 +530,25 @@ export default function MapScreen({ navigation, route }) {
           {routePlanMarkers && routePlanMarkers.length > 0 ? (
             routePlanMarkers.map((marker) => (
               <Marker
-                key={`route-${marker.id}`}
+                key={'route-' + marker.id + '-' + marker.order}
+                accessibilityLabel={marker.order + '. ' + marker.name}
                 coordinate={{ latitude: marker.latitude, longitude: marker.longitude }}
                 pinColor="#FF6347"
               >
+                {IS_LOCAL && <View style={styles.stopNumber}>
+                  <Text style={styles.stopNumberText}>{marker.order}</Text>
+                </View>}
                 <Callout tooltip>
                   <View style={styles.calloutContainer}>
                     <Text style={styles.calloutTitle}>
                       {marker.order}. {marker.name}
                     </Text>
-                    {!!marker.distance && (
+                    {marker.order === 1 && !routePlan?.has_origin ? (
+                      <Text style={styles.calloutDistance}>Điểm xuất phát</Text>
+                    ) : (
                       <Text style={styles.calloutDistance}>
-                        Khoảng cách: {Number(marker.distance).toFixed(2)} km
+                        {marker.roadMeters !== undefined ? 'Chặng này đi ' + roadLength(marker.roadMeters)
+                          : 'Đường chim bay khoảng ' + marker.distance.toFixed(2) + ' km'}
                       </Text>
                     )}
                   </View>
@@ -557,31 +613,68 @@ export default function MapScreen({ navigation, route }) {
         </View>
       )}
 
-      {showSearchHereButton && (
+      {showSearchHereButton && !routePlan && (
         <TouchableOpacity style={styles.searchHereButton} onPress={handleSearchHere}>
           <Text style={styles.searchHereText}>🔍 Tìm ở vị trí này</Text>
         </TouchableOpacity>
       )}
 
-      {searchCenter && (
+      {searchCenter && (userLocation || !IS_LOCAL) && (
         <TouchableOpacity style={styles.resetLocationButton} onPress={handleResetToUserLocation}>
           <Text style={styles.resetLocationText}>📍 Về vị trí của tôi</Text>
         </TouchableOpacity>
       )}
 
-      {routeCoords.length > 0 && !routePlan && (
+      {(routeCoords.length > 0 || (IS_LOCAL && !!destination)) && !routePlan && (
         <TouchableOpacity style={styles.cancelNavButton} onPress={cancelNavigation}>
           <Text style={styles.cancelNavButtonText}>✕ Hủy Chỉ Đường</Text>
         </TouchableOpacity>
       )}
 
       {routePlan && (
-        <View style={styles.routeInfoPanel}>
-          <Text style={styles.routeInfoTitle}>📍 Lộ trình tối ưu</Text>
-          <Text style={styles.routeInfoText}>Số điểm: {routePlan.route.length} quán</Text>
+        <View testID="route-info" style={styles.routeInfoPanel} onLayout={e => setPanelHeight(Math.ceil(e.nativeEvent.layout.height))}>
+          <Text style={styles.routeInfoTitle}>{IS_LOCAL && routePlan.ordering !== 'road_tsp' ? '📍 Lộ trình gợi ý' : '📍 Lộ trình tối ưu'}</Text>
+          {IS_LOCAL ? (
+            <>
+              <Text style={styles.routeInfoText}>
+                {routePlan.has_origin ? 'Xuất phát từ vị trí của bạn' : 'Không có GPS · Xuất phát từ quán 1'}
+              </Text>
+              {routePlan.ordering === 'tomtom_tsp' && (
+                <Text style={styles.routeInfoText}>So sánh độ dài các tuyến nhanh do TomTom đề xuất.</Text>
+              )}
+              {routePlan.ordering === 'geographic_tsp' && (
+                <Text style={styles.routeInfoText}>Chưa có ma trận đường bộ. Thứ tự ghé dựa trên đường chim bay.</Text>
+              )}
+              {routePlanMarkers.map(stop => (
+                <View key={stop.id} style={styles.stopRow}>
+                  <Text numberOfLines={1} style={[styles.routeInfoText, styles.stopName]}>
+                    {stop.order}. {stop.name}
+                  </Text>
+                  {stop.roadMeters !== undefined && (stop.order > 1 || routePlan.has_origin) &&
+                    <Text style={styles.routeInfoText}>{roadLength(stop.roadMeters)}</Text>}
+                </View>
+              ))}
+            </>
+          ) : <Text style={styles.routeInfoText}>Số điểm: {routePlan.route.length} quán</Text>}
+          {!!routeNotice(routePlan) && <Text selectable accessibilityRole="alert" style={styles.routeInfoText}>
+            {routeNotice(routePlan)}
+          </Text>}
+          {['partial','unavailable'].includes(routePlan.route_status) && (
+            <TouchableOpacity accessibilityRole="button" disabled={retrying} onPress={retryPlan}>
+              <Text style={styles.routeInfoText}>{retrying ? 'Đang thử lại…' : 'Thử lại lộ trình'}</Text>
+            </TouchableOpacity>
+          )}
           {routePlan.total_distance_km !== undefined && (
             <Text style={styles.routeInfoText}>
-              Tổng khoảng cách: {Number(routePlan.total_distance_km).toFixed(2)} km
+              {routePlan.road_distance_m !== undefined
+                ? 'Tổng đường đi ' + roadLength(routePlan.road_distance_m)
+                : 'Tổng đường chim bay khoảng ' + Number(routePlan.total_distance_km).toFixed(2) + ' km'}
+            </Text>
+          )}
+          {(routePlan.route_source === 'osrm' || routePlan.ordering === 'road_tsp') && (
+            <Text style={styles.routeInfoText} accessibilityRole="link"
+              onPress={() => Linking.openURL('https://www.openstreetmap.org/copyright').catch(() => {})}>
+              © OpenStreetMap contributors
             </Text>
           )}
           <TouchableOpacity
@@ -802,6 +895,13 @@ const styles = StyleSheet.create({
   },
   cancelNavButtonText: { color: '#fff', fontSize: 14, fontWeight: '700', textAlign: 'center' },
 
+  stopNumber: {
+    width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: '#fff',
+    backgroundColor: '#FF6347', alignItems: 'center', justifyContent: 'center',
+  },
+  stopNumberText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  stopRow: { flexDirection: 'row', alignItems: 'center' },
+  stopName: { flex: 1, marginRight: 8 },
   routeInfoPanel: {
     position: 'absolute',
     bottom: 20,

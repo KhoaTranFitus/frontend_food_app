@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, Image, Alert, Animated } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, Animated } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { chatbotAPI } from '../services/flaskApi';
+import { IS_LOCAL } from '../services/apiConfig';
+import { confirmShare } from '../services/street';
+import { useAuth } from '../context/AuthContext';
+import api, { chatbotAPI } from '../services/flaskApi';
+import {errorText} from '../services/reliability';
+import { showRoute } from '../utils/routePlan';
 import RoutePlannerModal from '../components/RoutePlannerModal';
 
 // Component typing indicator với animation
@@ -44,7 +49,7 @@ const TypingIndicator = () => {
       animation2.stop();
       animation3.stop();
     };
-  }, []);
+  }, [dot1, dot2, dot3]);
 
   return (
     <View style={styles.typingIndicatorContainer}>
@@ -59,14 +64,23 @@ const TypingIndicator = () => {
 };
 
 export default function ChatBotScreen() {
+  const {user} = useAuth();
+  return <Conversation key={IS_LOCAL ? user?.uid || 'guest' : 'main'} />;
+}
+
+function Conversation() {
   const navigation = useNavigation();
+  const context = useRef(null);
+  const allowAI = useRef(null);
+  const list = useRef(null);
   const [messages, setMessages] = useState([
     { id: 1, text: 'Chào bro! 👨‍🍳 Tôi là Food App AI, sẵn sàng giúp bro tìm nhà hàng tuyệt vời hoặc gợi ý các món ăn ngon!', isBot: true },
   ]);
   const [input, setInput] = useState('');
   const [conversationId, setConversationId] = useState(null); // Lưu conversation ID
   const [isLoading, setIsLoading] = useState(false);
-  const [abortController, setAbortController] = useState(null); // Controller để cancel request
+  const active = useRef(null);
+  useEffect(()=>()=>{active.current?.abort(); active.current=null;},[]);
   const [routePlannerVisible, setRoutePlannerVisible] = useState(false);
 
   const quickSuggestions = [
@@ -78,10 +92,8 @@ export default function ChatBotScreen() {
 
   // Dừng tìm kiếm
   const handleStopSearch = () => {
-    if (abortController) {
-      abortController.abort();
-      setAbortController(null);
-    }
+    active.current?.abort();
+    active.current=null;
     setIsLoading(false);
     
     // Xóa loading message
@@ -98,7 +110,7 @@ export default function ChatBotScreen() {
 
   // Gửi tin nhắn
   const handleSendMessage = async (query = input) => {
-    if (!query.trim() || isLoading) return;
+    if (!query.trim() || isLoading || active.current) return;
 
     // Add user message
     const userMessage = {
@@ -121,11 +133,23 @@ export default function ChatBotScreen() {
 
     // Tạo AbortController mới
     const controller = new AbortController();
-    setAbortController(controller);
+    active.current=controller;
 
     try {
       // Gọi API với conversation_id để giữ context
-      const response = await chatbotAPI.sendMessage(query, conversationId);
+      if (IS_LOCAL && allowAI.current === null) {
+        const {data} = await api.get('/features', {signal:controller.signal, timeout:3500});
+        if (active.current !== controller) return;
+        const share = !!data.ai && await confirmShare('Gợi ý trong cuộc trò chuyện này',
+          'Cho phép Workers AI xếp hạng tối đa 5 lựa chọn từ dữ liệu món công khai? Nội dung chat và GPS chỉ gửi về laptop.');
+        if (active.current !== controller) return;
+        allowAI.current = share;
+      }
+      const response = IS_LOCAL
+        ? await chatbotAPI.sendMessage(query, conversationId, controller.signal, context.current, allowAI.current)
+        : await chatbotAPI.sendMessage(query, conversationId, controller.signal);
+      if (active.current!==controller) return;
+      if (IS_LOCAL) context.current = response.context;
       
       // Lưu conversation_id từ lần đầu
       if (!conversationId && response.conversation_id) {
@@ -137,30 +161,33 @@ export default function ChatBotScreen() {
         const withoutLoading = prev.filter(msg => !msg.isLoading);
         const botMessage = {
           id: Date.now(),
-          text: response.bot_response,
+          text: IS_LOCAL ? response.intro || response.bot_response : response.bot_response,
+          recommendations: IS_LOCAL ? response.recommendations : undefined,
           isBot: true,
           timestamp: response.timestamp,
         };
         return [...withoutLoading, botMessage];
       });
     } catch (error) {
-      console.error('Chatbot error:', error);
       
       // Xóa loading message và hiển thị lỗi (trừ khi bị abort)
-      if (error.name !== 'AbortError' && error.name !== 'CanceledError') {
+      if (active.current===controller && error.name !== 'AbortError' && error.name !== 'CanceledError') {
         setMessages(prev => {
           const withoutLoading = prev.filter(msg => !msg.isLoading);
           const errorMessage = {
             id: Date.now(),
-            text: `❌ Lỗi: ${error.error || error.message || 'Không thể kết nối với chatbot'}`,
+            text: errorText(error,'Chưa thể nhận gợi ý.',true),
+            offerSearch: true,
             isBot: true,
           };
           return [...withoutLoading, errorMessage];
         });
       }
     } finally {
-      setIsLoading(false);
-      setAbortController(null);
+      if (active.current===controller) {
+        active.current=null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -177,8 +204,19 @@ export default function ChatBotScreen() {
         ) : (
           <Text style={[styles.messageText, item.isBot ? styles.botText : styles.userText]}>
             {item.text}
+            {item.recommendations?.map(({item:place,detail}) => (
+              <Text key={place.id}>{'\n\n'}
+                <Text accessibilityRole="link" onPress={() => navigation.navigate('HomeStack',
+                  {screen:'RestaurantDetail', params:{item:place}})}>{place.name}</Text>
+                {'\n'+detail}
+              </Text>
+            ))}
           </Text>
         )}
+        {item.offerSearch && <TouchableOpacity accessibilityRole="button"
+          onPress={()=>navigation.navigate('HomeStack',{screen:'Home'})}>
+          <Text style={{color:'#155944',fontWeight:'700',paddingVertical:10}}>Tìm quán trên Trang chủ</Text>
+        </TouchableOpacity>}
       </View>
     </View>
   );
@@ -186,7 +224,7 @@ export default function ChatBotScreen() {
   const renderQuickSuggestion = ({ item }) => (
     <TouchableOpacity
       style={styles.suggestionCard}
-      onPress={() => handleSendMessage(item.query)}
+      onPress={() => handleSendMessage(IS_LOCAL ? item.text : item.query)}
     >
       <Text style={styles.suggestionEmoji}>{item.emoji}</Text>
       <Text style={styles.suggestionText}>{item.text}</Text>
@@ -195,19 +233,22 @@ export default function ChatBotScreen() {
 
   // Xóa lịch sử chat
   const handleClearHistory = () => {
+    active.current?.abort();
+    active.current=null;
+    setIsLoading(false);
     setMessages([
       { id: 1, text: 'Chào bro! 👨‍🍳 Tôi là Food App AI, sẵn sàng giúp bro tìm nhà hàng tuyệt vời hoặc gợi ý các món ăn ngon!', isBot: true },
     ]);
+    context.current = null;
+    allowAI.current = null;
     setConversationId(null);
   };
 
   // Handler khi route được tạo thành công
   const handleRouteCreated = (routeData) => {
-    console.log('📍 Navigating to Map tab with route plan');
-    console.log('Route data:', JSON.stringify(routeData, null, 2));
     
     // Navigate to Map tab (direct screen, not nested)
-    navigation.navigate('Map', { routePlan: routeData });
+    showRoute(navigation, routeData);
   };
 
   return (
@@ -219,12 +260,14 @@ export default function ChatBotScreen() {
         </View>
         <View style={styles.headerRight}>
           <TouchableOpacity
+            accessibilityLabel="Tạo lộ trình"
             style={styles.routePlannerButton}
             onPress={() => setRoutePlannerVisible(true)}
           >
             <Ionicons name="add-circle" size={28} color="#FF6347" />
           </TouchableOpacity>
           <TouchableOpacity
+            accessibilityLabel="Xóa cuộc trò chuyện"
             style={styles.clearButton}
             onPress={handleClearHistory}
           >
@@ -234,6 +277,8 @@ export default function ChatBotScreen() {
       </View>
 
       <FlatList
+        ref={list}
+        onContentSizeChange={() => { if (IS_LOCAL) list.current?.scrollToEnd?.({animated:true}); }}
         data={messages}
         renderItem={renderMessage}
         keyExtractor={(item) => item.id.toString()}
@@ -268,6 +313,7 @@ export default function ChatBotScreen() {
             onChangeText={setInput}
             multiline
             maxHeight={100}
+            maxLength={IS_LOCAL ? 500 : undefined}
             editable={!isLoading}
           />
           <TouchableOpacity
@@ -275,6 +321,7 @@ export default function ChatBotScreen() {
               styles.sendButton,
               isLoading ? styles.stopButtonStyle : (!input.trim() && styles.sendButtonDisabled)
             ]}
+            accessibilityLabel={isLoading?'Dừng gửi':'Gửi tin nhắn'}
             onPress={isLoading ? handleStopSearch : () => handleSendMessage()}
             disabled={!isLoading && !input.trim()}
           >

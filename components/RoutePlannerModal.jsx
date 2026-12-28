@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { allowRoads, confirmShare } from '../services/street';
+import { IS_LOCAL, IS_MAIN_DEMO } from '../services/apiConfig';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -11,60 +13,62 @@ import {
   Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Location from 'expo-location';
+import * as Location from '../services/location';
 import { useAuth } from '../context/AuthContext';
+import {errorText} from '../services/reliability';
+import {readRoutePlan} from '../utils/routePlan';
 import { chatbotAPI } from '../services/flaskApi';
 
 const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
-  const { user } = useAuth();
+  const { demo, user } = useAuth();
+  const routes = demo || chatbotAPI;
   const [favorites, setFavorites] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  useEffect(() => {
-    if (visible) {
-      console.log('🔄 Modal opened, loading favorites...');
-      loadFavorites();
-      setSelectedIds([]);
-    }
-  }, [visible]);
+  const generation = useRef(0);
+  const submitting = useRef(false);
+  const invalidate = useCallback(() => { generation.current++; }, []);
+  function close() {
+    invalidate();
+    onClose();
+  }
 
-  // Auto-refresh when user favorites change
-  useEffect(() => {
-    if (visible && user?.favorites) {
-      console.log('🔄 User favorites changed, reloading...');
-      loadFavorites();
-    }
-  }, [user?.favorites]);
-
-  const loadFavorites = async () => {
+  const loadFavorites = useCallback(async () => {
+    const id = ++generation.current;
+    submitting.current = false;
+    setCreating(false);
+    setSelectedIds([]);
+    setFavorites([]);
+    setLoading(true);
     try {
-      setLoading(true);
-      console.log('📡 Calling chatbot/favorites-for-route...');
-      const response = await chatbotAPI.getFavoritesForRoute();
-      const restaurantList = response?.favorites || [];
-      console.log(`✅ Loaded ${restaurantList.length} favorites`);
-      console.log('First favorite:', restaurantList[0]); // Debug: check structure
-      setFavorites(restaurantList);
+      const response = await routes.getFavoritesForRoute();
+      if (id === generation.current) setFavorites(response?.favorites || []);
     } catch (error) {
-      console.error('Load favorites error:', error);
-      Alert.alert('Lỗi', 'Không thể tải danh sách yêu thích');
+      if (id === generation.current) Alert.alert('Lỗi', errorText(error,'Không thể tải danh sách yêu thích'));
     } finally {
-      setLoading(false);
+      if (id === generation.current) setLoading(false);
     }
-  };
+  }, [routes]);
+
+  useEffect(() => {
+    if (visible) loadFavorites();
+    return invalidate;
+  }, [visible, user?.uid, user?.favorites, loadFavorites, invalidate]);
 
   const toggleSelection = (restaurantId) => {
-    console.log('Toggle for ID:', restaurantId);
-    console.log('Current selectedIds:', selectedIds);
     
+    if (submitting.current) return;
+    if (IS_LOCAL && !selectedIds.includes(restaurantId) && selectedIds.length >= 5) {
+      Alert.alert('Lộ trình', 'Chọn tối đa 5 quán mỗi lần.');
+      return;
+    }
     setSelectedIds((prev) => {
       const newSelection = prev.includes(restaurantId)
         ? prev.filter((id) => id !== restaurantId)
         : [...prev, restaurantId];
       
-      console.log('New selectedIds:', newSelection);
       return newSelection;
     });
   };
@@ -75,38 +79,65 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
       return;
     }
 
+    if (submitting.current) return;
+    const id = generation.current;
+    submitting.current = true;
     try {
       setCreating(true);
-      console.log('📡 Creating route with restaurants:', selectedIds);
       
-      // Get user location (if available)
       let userLocation = null;
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
-          const { coords } = await Location.getCurrentPositionAsync({});
-          userLocation = {
-            lat: coords.latitude,
-            lon: coords.longitude,
-          };
-          console.log('📍 Including user location:', userLocation);
+      if (!demo && !IS_MAIN_DEMO) {
+        userLocation = await Location.routeOrigin();
+        if (id !== generation.current) return;
+        while (IS_LOCAL && !userLocation) {
+          const first = favorites.find(item => (item.restaurant_id || item.id) === selectedIds[0]);
+          const choice = await new Promise(resolve => Alert.alert(
+            'Chưa lấy được vị trí của bạn',
+            'Kiểm tra quyền vị trí chính xác của Expo Go rồi thử lại. Bạn cũng có thể bắt đầu tại ' +
+              (first?.name || 'quán đầu tiên đã chọn') + '.',
+            [
+              {text:'Quay lại', style:'cancel', onPress:() => resolve('cancel')},
+              {text:'Đi từ quán đầu', onPress:() => resolve('first')},
+              {text:'Thử lại GPS', onPress:() => resolve('retry')},
+            ],
+            {cancelable:false}
+          ));
+          if (id !== generation.current || choice === 'cancel') return;
+          if (choice === 'first') break;
+          userLocation = await Location.routeOrigin();
+          if (id !== generation.current) return;
         }
-      } catch (locError) {
-        console.warn('⚠️ Could not get user location:', locError);
       }
+      const external = IS_LOCAL && await allowRoads(!!userLocation, () => id === generation.current);
+      if (id !== generation.current) return;
+      let routeData = IS_LOCAL
+        ? await routes.createRoute(selectedIds, userLocation, {external})
+        : await routes.createRoute(selectedIds, userLocation);
+      if (id !== generation.current) return;
       
-      // Gọi chatbot API tạo route với user_location
-      const routeData = await chatbotAPI.createRoute(selectedIds, userLocation);
-      console.log('✅ Route created:', routeData);
-      
+      if (IS_LOCAL && !external && routeData.can_request_matrix === true) {
+        const share = await confirmShare('Dùng TomTom cho tuyến này?',
+          'Bản đồ trên laptop chưa tính được tuyến. Gửi ' +
+          (userLocation ? 'vị trí của bạn và ' : '') +
+          'tọa độ các quán cho TomTom để so sánh khoảng cách và vẽ đường? Mỗi lần dùng một lượt Matrix và tối đa một lượt chỉ đường.');
+        if (id !== generation.current) return;
+        if (share) {
+          routeData = await routes.createRoute(selectedIds, userLocation, {external:true, matrix:true});
+          if (id !== generation.current) return;
+        }
+      }
       // Truyền dữ liệu route về parent component
+      readRoutePlan(routeData);
       onRouteCreated(routeData);
-      onClose();
+      close();
     } catch (error) {
-      console.error('Create route error:', error);
-      Alert.alert('Lỗi', error.error || error.message || 'Không thể tạo lộ trình');
+      if (id !== generation.current) return;
+      Alert.alert('Lỗi', errorText(error, error.isAxiosError ? 'Không thể tạo lộ trình' : error.message || 'Không thể tạo lộ trình'));
     } finally {
-      setCreating(false);
+      if (id === generation.current) {
+        submitting.current = false;
+        setCreating(false);
+      }
     }
   };
 
@@ -114,13 +145,11 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
     const restaurantId = item.restaurant_id || item.id; // Fallback to item.id
     const isSelected = selectedIds.includes(restaurantId);
     
-    console.log('Rendering item:', item.name, 'ID:', restaurantId, 'Selected:', isSelected);
     
     return (
       <TouchableOpacity
         style={[styles.restaurantItem, isSelected && styles.selectedItem]}
         onPress={() => {
-          console.log('Toggle clicked for:', restaurantId);
           toggleSelection(restaurantId);
         }}
       >
@@ -130,10 +159,11 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
           </View>
         </View>
 
-        <Image
-          source={{ uri: item.image_url }}
-          style={styles.restaurantImage}
-        />
+        {item.image_url ? (
+          <Image source={{ uri: item.image_url }} style={styles.restaurantImage} />
+        ) : (
+          <Ionicons name="restaurant-outline" size={25} color="#175143" />
+        )}
 
         <View style={styles.restaurantInfo}>
           <Text style={styles.restaurantName} numberOfLines={1}>
@@ -156,7 +186,7 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
       visible={visible}
       animationType="slide"
       transparent={true}
-      onRequestClose={onClose}
+      onRequestClose={close}
     >
       <View style={styles.modalOverlay}>
         <View style={styles.modalContent}>
@@ -165,13 +195,13 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
             <Text style={styles.headerTitle}>Tạo Lộ Trình</Text>
             <View style={styles.headerButtons}>
               <TouchableOpacity 
-                onPress={loadFavorites} 
+                accessibilityLabel="Tải lại" onPress={loadFavorites}
                 style={styles.refreshButton}
-                disabled={loading}
+                disabled={loading || creating}
               >
                 <Ionicons name="refresh" size={24} color={loading ? "#ccc" : "#FF6347"} />
               </TouchableOpacity>
-              <TouchableOpacity onPress={onClose}>
+              <TouchableOpacity accessibilityLabel="Đóng" onPress={close}>
                 <Ionicons name="close" size={28} color="#333" />
               </TouchableOpacity>
             </View>
@@ -179,7 +209,7 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
 
           {/* Subtitle */}
           <Text style={styles.subtitle}>
-            Chọn ít nhất 2 quán để tạo lộ trình tối ưu
+             {IS_LOCAL ? 'Chọn 2–5 quán. FoodApp sẽ tìm thứ tự ghé có tổng quãng đường ngắn nhất.' : 'Chọn ít nhất 2 quán để tạo lộ trình tối ưu'}
           </Text>
 
           {/* Selection Counter */}
@@ -207,7 +237,7 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
             <FlatList
               data={favorites}
               renderItem={renderRestaurantItem}
-              keyExtractor={(item, index) => item.restaurant_id || item.id || `restaurant-${index}`}
+              keyExtractor={(item, index) => String(item.restaurant_id || item.id || `restaurant-${index}`)}
               contentContainerStyle={styles.listContent}
               showsVerticalScrollIndicator={false}
               extraData={selectedIds}
@@ -220,6 +250,8 @@ const RoutePlannerModal = ({ visible, onClose, onRouteCreated }) => {
               styles.createButton,
               (selectedIds.length < 2 || creating) && styles.createButtonDisabled,
             ]}
+            accessibilityRole="button"
+            accessibilityLabel="Tạo lộ trình đã chọn"
             onPress={handleCreateRoute}
             disabled={selectedIds.length < 2 || creating}
           >
