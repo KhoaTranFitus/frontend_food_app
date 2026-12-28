@@ -1,6 +1,7 @@
 // homeService.jsx
 
-import * as Location from "expo-location";
+import {IS_LOCAL} from "./apiConfig";
+import * as Location from "./location";
 import { restaurantAPI } from "./flaskApi";
 
 // ⚠️ Đã xóa import tomTomApi theo yêu cầu
@@ -20,7 +21,6 @@ export const getUserLocation = async () => {
       longitude: loc.coords.longitude,
     };
   } catch (e) {
-    console.warn("getUserLocation error:", e);
     return null;
   }
 };
@@ -105,12 +105,10 @@ export const getSearchLocation = async (provinceId, userLoc) => {
 
   // TH2: Chọn Tỉnh cụ thể -> Lấy tọa độ từ PROVINCE_COORDS (match chính xác key)
   if (provinceId && PROVINCE_COORDS[provinceId]) {
-    console.log(`📍 Found province coords for "${provinceId}"`);
     return PROVINCE_COORDS[provinceId];
   }
 
   // TH3: Nếu không tìm thấy, in warning và fallback
-  console.warn(`⚠️ Province "${provinceId}" not found in PROVINCE_COORDS, using Ha Noi as fallback`);
   return PROVINCE_COORDS['Ha Noi'];
 };
 
@@ -125,6 +123,7 @@ export const normalizeResults = (results) => {
     const lon = parseFloat(r.lon ?? r.position?.lon ?? r.coord?.lon);
 
     return {
+      ...(IS_LOCAL ? r : {}),
       id: r.id ? String(r.id) : `res-${i}`,
       name: r.name ?? r.poi?.name ?? "Tên quán",
       address: r.address ?? r.address?.freeformAddress ?? "Đang cập nhật",
@@ -139,7 +138,7 @@ export const normalizeResults = (results) => {
 // 5. Hàm tìm kiếm chung (ĐÃ SỬA)
 // -----------------------------
 // ⭐️ MODIFIED: searchRestaurants - Gửi provinceId chính xác ⭐️
-export const searchRestaurants = async ({ query, provinceId, provinceName = 'Gần tôi', userLoc, radius = 2000 }) => {
+export const searchRestaurants = async ({ query, provinceId, provinceName = 'Gần tôi', userLoc, radius = 2000, offset = 0 }) => {
   // 1. Xác định tọa độ tâm (User hoặc Tỉnh)
   const loc = await getSearchLocation(provinceId, userLoc);
 
@@ -151,33 +150,15 @@ export const searchRestaurants = async ({ query, provinceId, provinceName = 'G�
   // - Query rỗng → radius 2000m (2km)
   let finalRadius = hasQuery ? 5000 : 2000;
 
-  console.log(`🔍 searchRestaurants called:
-    - query: "${query}"
-    - provinceId: "${provinceId}"
-    - provinceName: "${provinceName}"
-    - location: [${loc.latitude}, ${loc.longitude}]
-    - hasQuery: ${hasQuery}
-    - isNearMe: ${isNearMe}
-    - finalRadius: ${finalRadius}m`);
-
-  try {
-    // 2. Gọi /api/search
-    // ⭐️ IMPORTANT: Gửi provinceId chính xác (không chuyển đổi)
-    const response = await restaurantAPI.search({
-      query: query || "",
-      province: isNearMe ? "" : (provinceId || ""),
-      lat: loc.latitude,
-      lon: loc.longitude,
-      radius: finalRadius,
-    });
-
-    console.log(`✅ Backend /api/search returned ${response?.length || 0} results`);
-    return normalizeResults(response);
-
-  } catch (error) {
-    console.warn("Backend /api/search failed:", error.message);
-    return [];
-  }
+  const response = await restaurantAPI.search({
+    query: query || "",
+    province: isNearMe ? "" : (provinceId || ""),
+    lat: loc.latitude,
+    lon: loc.longitude,
+    radius: finalRadius,
+    ...(IS_LOCAL ? {offset, limit:60} : {}),
+  });
+  return normalizeResults(response);
 };
 
 export const searchByProvince = (provinceId) => searchRestaurants({ query: "", provinceId });

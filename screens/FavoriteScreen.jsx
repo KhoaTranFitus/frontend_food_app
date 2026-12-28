@@ -4,7 +4,6 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  Image,
   FlatList,
   StyleSheet,
   Share, 
@@ -13,6 +12,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
+import RestaurantImage from '../components/RestaurantImage';
+import {IS_LOCAL} from '../services/apiConfig';
 import { useAuth } from "../context/AuthContext";
 import { favoriteAPI, restaurantAPI } from "../services/flaskApi"; 
 
@@ -54,7 +55,7 @@ const FavoriteItem = ({ item, navigation, onToggleLike }) => {
       onPress={handlePress} 
     >
       {/* SỬ DỤNG LOGIC FIX LỖI ẢNH */}
-      <Image source={imageSource} style={styles.itemImage} />
+      <RestaurantImage source={imageSource} style={styles.itemImage} />
       
       <View style={styles.itemInfo}>
         <Text style={styles.itemName} numberOfLines={1}>{item.name}</Text>
@@ -87,12 +88,15 @@ export default function FavoriteScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const { user, isLoading, updateUser } = useAuth(); 
   
+  const toggling = React.useRef(false);
+  const fetchId = React.useRef(0);
   const [favoriteItems, setFavoriteItems] = useState([]);
   const [loadingDetails, setLoadingDetails] = useState(true);
   const [error, setError] = useState(null);
 
   // HÀM TẢI VÀ LỌC CHI TIẾT FAVORITES
   const fetchDetailedFavorites = useCallback(async () => {
+    const id = ++fetchId.current;
     if (!user || !user.favorites) { 
       setFavoriteItems([]);
       setLoadingDetails(false);
@@ -108,19 +112,24 @@ export default function FavoriteScreen({ navigation }) {
         // ⭐️ GỌI API THẬT SỰ ĐỂ LẤY CHI TIẾT DỰA TRÊN IDS ⭐️
         const detailedList = await restaurantAPI.getDetailsByIds(favoriteIds); 
         
-        setFavoriteItems(detailedList);
+        if (id === fetchId.current) setFavoriteItems(detailedList);
         
     } catch (e) {
         // Nếu API thất bại (ví dụ: lỗi 500 hoặc Network Error), ta sẽ fallback dùng Mock Data
-        console.error("Lỗi tải chi tiết Favorites từ API:", e);
         
         // ⭐️ FALLBACK KHI API THẤT BẠI ⭐️
+        if (id !== fetchId.current) return;
+        if (IS_LOCAL) {
+          setFavoriteItems([]);
+          setError('Chưa tải được danh sách. Chạm để thử lại.');
+          return;
+        }
         const fallbackList = FULL_RESTAURANT_DETAILS_MOCK.filter(r => favoriteIds.includes(r.id));
         setFavoriteItems(fallbackList);
         setError("Lỗi kết nối Backend, đang hiển thị dữ liệu cục bộ.");
 
     } finally {
-        setLoadingDetails(false);
+        if (id === fetchId.current) setLoadingDetails(false);
     }
   }, [user?.favorites]);
 
@@ -137,20 +146,23 @@ export default function FavoriteScreen({ navigation }) {
         title: 'Món ăn yêu thích',
       });
     } catch (error) {
-      console.warn('Lỗi chia sẻ:', error.message);
     }
   };
   
   // HÀM XỬ LÝ XÓA YÊU THÍCH (Chạy API toggle)
   const handleToggleFavorite = async (restaurantId) => {
+      if (toggling.current) return;
+      toggling.current = true;
       try {
-          const result = await favoriteAPI.toggleRestaurantFavorite(restaurantId);
+          const result = await favoriteAPI.toggleRestaurantFavorite(restaurantId,false);
           
           updateUser({ ...user, favorites: result.favorites }); 
           
           Alert.alert("Cập nhật", result.message);
       } catch (e) {
           Alert.alert("Lỗi", e.error || "Không thể xóa yêu thích.");
+      } finally {
+          toggling.current = false;
       }
   };
 
@@ -168,7 +180,7 @@ export default function FavoriteScreen({ navigation }) {
       }
       
       if (error) {
-          return <Text style={styles.errorText}>Đã xảy ra lỗi: {error}</Text>;
+          return <Text onPress={fetchDetailedFavorites} style={styles.errorText}>Đã xảy ra lỗi: {error}</Text>;
       }
 
       if (favoriteItems.length === 0) {

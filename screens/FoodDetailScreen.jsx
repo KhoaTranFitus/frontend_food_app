@@ -1,7 +1,8 @@
 // FoodDetailScreen.jsx
 
+import RestaurantImage from '../components/RestaurantImage';
 import React from 'react';
-import { View, Text, Image, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 // ⭐️ IMPORT ĐẦY ĐỦ edges ⭐️
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons'; 
@@ -31,7 +32,7 @@ export default function FoodDetailScreen({ route, navigation }) {
 
   const handleNavigate = () => {
     // Điều hướng sang màn hình Map
-    navigation.navigate('Map'); 
+    navigation.navigate('Map', item?.destination ? {destination:item.destination} : undefined);
   };
 
 
@@ -46,7 +47,7 @@ export default function FoodDetailScreen({ route, navigation }) {
         // ⭐️ [SỬA] Dùng contentContainerStyle để ép ScrollView chiếm hết không gian ⭐️
         contentContainerStyle={styles.scrollContent} 
       >
-        <Image 
+        <RestaurantImage
           source={item?.image || require('../assets/amthuc.jpg')} 
           style={styles.foodImage} 
         />

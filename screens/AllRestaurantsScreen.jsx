@@ -1,22 +1,42 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-  View,
+  Alert, View,
   Text,
   FlatList,
   TouchableOpacity,
   StyleSheet,
   SafeAreaView,
   ActivityIndicator,
-  Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import {searchRestaurants} from '../services/homeService';
+import RestaurantImage from '../components/RestaurantImage';
 import restaurants from '../data/restaurants.json';
 
 
 export default function AllRestaurantsScreen({ navigation, route }) {
-  const { places, userLoc } = route.params || { places: [], userLoc: null };
-  const [loading, setLoading] = useState(false);
+  const { places, userLoc, filters } = route.params || { places: [], userLoc: null };
+  const [rows,setRows] = useState(places);
+  const [loading,setLoading] = useState(false);
+  const loadingRef = React.useRef(false);
+  const end = React.useRef(!filters || places.length < 60);
+  const loadMore = async () => {
+    if (loadingRef.current || end.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    try {
+      const next = await searchRestaurants({...filters,offset:rows.length});
+      end.current = next.length < 60;
+      setRows(current => [...current,...next]);
+    } catch {
+      Alert.alert('Danh sách quán', 'Chưa thể tải thêm. Hãy thử lại.');
+    } finally {
+      loadingRef.current = false;
+      setLoading(false);
+    }
+  };
   const findImageFromRestaurants = (place) => {
+    if (filters) return place?.image_url || null;
     if (!place?.name) return null;
 
     const placeName = place.name.toLowerCase();
@@ -49,7 +69,7 @@ export default function AllRestaurantsScreen({ navigation, route }) {
         }
       >
         {imageUri && (
-          <Image
+          <RestaurantImage
             source={{ uri: imageUri }}
             style={styles.restaurantImg}
           />
@@ -80,17 +100,20 @@ export default function AllRestaurantsScreen({ navigation, route }) {
         <TouchableOpacity onPress={() => navigation.goBack()}>
           <Ionicons name="arrow-back" size={24} color="#333" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Quán gần bạn</Text>
+        <Text style={styles.headerTitle}>{filters?.provinceId && filters.provinceId !== 'near_me' ? filters.provinceName : 'Quán gần bạn'}</Text>
         <View style={{ width: 24 }} />
       </View>
 
-      {loading ? (
+      {loading && !rows.length ? (
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color="#ff6347" />
         </View>
       ) : (
         <FlatList
-          data={places}
+          data={rows}
+          onEndReached={loadMore}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={loading ? <ActivityIndicator /> : null}
           renderItem={renderRestaurantItem}
           keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
           contentContainerStyle={styles.listContent}

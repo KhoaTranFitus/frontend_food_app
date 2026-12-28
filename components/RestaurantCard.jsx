@@ -1,7 +1,6 @@
 import React from 'react';
-import { View, Text, Image, StyleSheet, TouchableWithoutFeedback } from 'react-native';
+import { View, Text, Image, StyleSheet } from 'react-native';
 import { MotiView } from 'moti';
-import { Image } from 'react-native';
 
 
 export default function RestaurantCard({ item, index }) {
@@ -15,7 +14,6 @@ export default function RestaurantCard({ item, index }) {
         duration: 600,
       }}
     >
-      <TouchableWithoutFeedback onPress={() => console.log('Pressed:', item.name)}>
         <MotiView
           from={{ scale: 1 }}
           animate={{ scale: 1 }}
@@ -39,7 +37,6 @@ export default function RestaurantCard({ item, index }) {
             <Text style={styles.meta}>{item.rating} ⭐  •  {item.price}</Text>
           </View>
         </MotiView>
-      </TouchableWithoutFeedback>
     </MotiView>
   );
 }

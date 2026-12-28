@@ -1,3 +1,4 @@
+import { IS_MAIN_DEMO } from '../services/apiConfig';
 import React, { useEffect } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import MapView, { Marker, Circle, Callout } from "react-native-maps";
@@ -53,7 +54,7 @@ export default function MapSection({
             latitudeDelta: 0.05,
             longitudeDelta: 0.05,
           }}
-          showsUserLocation={true}
+          showsUserLocation={!IS_MAIN_DEMO}
           showsMyLocationButton={true}
           showsCompass={false}
           showsScale={false}
@@ -126,7 +127,7 @@ export default function MapSection({
                           ⭐ {p.rating.toFixed(1)}
                         </Text>
                       )}
-                      {p.distance && (
+                      {p.distance != null && (
                         <Text style={styles.calloutDistance}>
                           📏 {p.distance.toFixed(1)} km
                         </Text>

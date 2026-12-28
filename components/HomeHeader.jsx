@@ -18,6 +18,7 @@ const { width } = Dimensions.get("window");
 export default function HomeHeader({
   initialQuery = "",
   onSubmitSearch,
+  onAddressSearch,
   onQueryChange,
   onOpenProfile,
   onOpenFilter,
@@ -37,7 +38,7 @@ export default function HomeHeader({
       Animated.timing(welcomeOpacity, { toValue: 1, duration: 700, easing: Easing.out(Easing.exp), useNativeDriver: true }),
       Animated.timing(welcomeTranslateY, { toValue: 0, duration: 700, easing: Easing.out(Easing.exp), useNativeDriver: true }),
     ]).start();
-  }, []);
+  }, [welcomeOpacity, welcomeTranslateY]);
 
   const toggleSearch = (open) => {
     const to = typeof open === "boolean" ? open : !isExpanded;
@@ -67,7 +68,9 @@ export default function HomeHeader({
 
       <View style={styles.rightButtons}>
         {/* Nút Kính Lúp (Hiện khi đóng) */}
-        <Pressable onPress={() => toggleSearch(true)} style={styles.circleButton}>
+        <Pressable onPress={() => toggleSearch(true)} style={styles.circleButton}
+          onLongPress={onAddressSearch} accessibilityRole="button" accessibilityLabel="Tìm món"
+          accessibilityHint={onAddressSearch ? 'Nhấn giữ để tìm địa chỉ' : undefined}>
           <Ionicons name="search" size={22} color="#666" />
         </Pressable>
 

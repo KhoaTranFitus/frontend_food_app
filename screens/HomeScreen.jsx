@@ -9,10 +9,12 @@ import {
   StyleSheet,
   Pressable,
   ActivityIndicator,
+  Alert,
   RefreshControl,
 } from "react-native";
+import { errorText } from '../services/reliability';
 import BannerCarousel from "../components/BannerCarousel";
-import * as Location from "expo-location";
+import { IS_LOCAL } from "../services/apiConfig";
 import restaurants from "../data/restaurants.json";
 
 // ⭐️ SỬA IMPORT ⭐️
@@ -30,6 +32,7 @@ import NearbyList from "../components/NearbyList";
 import {
   searchRestaurants,
   getSearchLocation,
+  getUserLocation,
 } from "../services/homeService";
 import { useHeaderAnimation } from "../hooks/useHeaderAnimation";
 
@@ -109,6 +112,12 @@ const PROVINCE_MAP = ALL_PROVINCES.reduce((acc, p) => {
   return acc;
 }, {});
 
+function searchFailed(error, retry) {
+  Alert.alert('Tìm quán', errorText(error, 'Chưa tải được danh sách quán.'), [
+    {text:'Đóng', style:'cancel'}, {text:'Thử lại', onPress:retry},
+  ]);
+}
+
 export default function HomeScreen({ navigation, route }) {
   const [query, setQuery] = useState("");
   const [places, setPlaces] = useState([]);
@@ -134,6 +143,7 @@ export default function HomeScreen({ navigation, route }) {
     { name: "xem thêm..." },
   ];
   const findImageFromRestaurants = (place) => {
+    if (IS_LOCAL) return place?.image_url || null;
     if (!place?.name) return null;
 
     const placeName = place.name.toLowerCase();
@@ -151,209 +161,77 @@ export default function HomeScreen({ navigation, route }) {
 
 
   const MAX_NEARBY = 10; // Số lượng mặc định hiển thị trong danh sách "Gần bạn"
-  const shownPlaces = places;
+  const shownPlaces = IS_LOCAL ? places.slice(0, 50) : places;
   const displayedNearby = Array.isArray(places) ? places.slice(0, MAX_NEARBY) : [];
 
-  // XÓA: handleFilterSelect cũ vì không còn dùng searchByProvince
-  // const handleFilterSelect = async (provinceId) => {
-  //   setDropdownVisible(false);
-  //   setLoading(true);
-  //   try {
-  //     const normalized = await searchByProvince(provinceId);
-  //     setPlaces(normalized);
-  //   } catch (err) {
-  //     console.warn('Filter search error', err);
-  //     setPlaces([]);
-  //   } finally {
-  //     setLoading(false);
-  //   }
-  // };
+  const generation = useRef(0);
+  const activeFilters = useRef(null);
 
-  // ⭐️ THAY THẾ LOGIC TẢI DỮ LIỆU BAN ĐẦU ⭐️
-  // ⭐️ MODIFIED: Centralized location and search logic + Map animation ⭐️
-  const handleFilterSelect = async (provinceId) => {
-    // 1. KHÔNG CHUẨN HÓA: Giữ nguyên provinceId (bao gồm cả 'near_me')
-    const isNearMe = provinceId === 'near_me';
-    const normalizedId = provinceId; // Giữ nguyên 'near_me' hoặc ID tỉnh
-    // Xác định tên/nhãn hiển thị trên UI
-    const provinceLabel = isNearMe
-      ? 'Gần tôi'
-      : (PROVINCE_MAP[normalizedId] || ALL_PROVINCES[0].label);
-
-    // Cập nhật State UI
-    setSelectedProvinceId(normalizedId);
-    setSelectedProvinceName(provinceLabel);
-    setDropdownVisible(false);
+  const loadPlaces = async (text, requested, currentLocation, retryGPS = false) => {
+    const ticket = ++generation.current;
     setLoading(true);
-
-    // Chế độ tìm kiếm: 'nearby' nếu là 'near_me' VÀ không có query,
-    // hoặc 'full' nếu có query tìm kiếm.
-    const nextMode = (isNearMe && !query?.trim()) ? "nearby" : "full";
-    setSearchMode(nextMode);
-
+    setDropdownVisible(false);
     try {
-      // 2. Lấy tọa độ trung tâm MỚI 
-      // (Hàm getSearchLocation cần được chỉnh sửa để chấp nhận 'near_me'
-      // hoặc kiểm tra nếu provinceId không phải ID tỉnh, thì dùng userLoc)
-      const newSearchLoc = await getSearchLocation(normalizedId, userLoc);
-      setSearchLocation(newSearchLoc);
-
-      // 3. Tìm kiếm nhà hàng xung quanh tọa độ MỚI đó
-      const results = await searchRestaurants({
-        query: query || "",
-        provinceId: isNearMe ? null : normalizedId, // Truyền NULL/undefined nếu là 'near_me'
-        provinceName: provinceLabel,
-        userLoc: userLoc,
-        radius: nextMode === "nearby" ? 2000 : null,
-      });
-
-      setPlaces(results);
-    } catch (err) {
-      console.warn('Filter search error:', err);
-      setPlaces([]);
+      let location = currentLocation;
+      if (requested === 'near_me' && !location && retryGPS) {
+        location = await getUserLocation();
+        if (ticket !== generation.current) return;
+        setUserLoc(location);
+      }
+      const provinceId = IS_LOCAL && requested === 'near_me' && !location
+        ? 'Ho Chi Minh' : requested;
+      const label = PROVINCE_MAP[provinceId] || ALL_PROVINCES[0].label;
+      const center = await getSearchLocation(provinceId, location);
+      if (ticket !== generation.current) return;
+      const filters = {query:text || '', provinceId, provinceName:label, userLoc:location};
+      const rows = await searchRestaurants(filters);
+      if (ticket !== generation.current) return;
+      activeFilters.current = filters;
+      setQuery(text);
+      setSelectedProvinceId(provinceId);
+      setSelectedProvinceName(label);
+      setSearchMode(provinceId === 'near_me' && !text?.trim() ? 'nearby' : 'full');
+      setSearchLocation(center);
+      setPlaces(rows);
+    } catch (error) {
+      if (ticket === generation.current) {
+        searchFailed(error, () => loadPlaces(text,requested,currentLocation,retryGPS));
+      }
     } finally {
-      setLoading(false);
+      if (ticket === generation.current) setLoading(false);
     }
   };
 
-  // ⭐️ MODIFIED: Initial data fetching and location setup ⭐️
   useEffect(() => {
-    (async () => {
-      setLoading(true);
-
-      // Lấy vị trí người dùng
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      let userLocation = null;
-
-      if (status === "granted") {
-        try {
-          const loc = await Location.getCurrentPositionAsync({});
-          userLocation = {
-            latitude: loc.coords.latitude,
-            longitude: loc.coords.longitude
-          };
-          setUserLoc(userLocation);
-          console.log('✅ Got user location:', userLocation);
-        } catch (e) {
-          console.warn('⚠️ Error getting location:', e);
-        }
-      }
-
-      // ⭐️ TỰ ĐỘNG LOAD "GẦN TÔI" (2km) ⭐️
-      try {
-        console.log('🔍 Loading initial "Gần tôi" results...');
-
-        const searchLoc = await getSearchLocation("near_me", userLocation);
-        setSearchLocation(searchLoc);
-
-        // Gọi search với radius 2km
-        const results = await searchRestaurants({
-          query: "", // Query trống
-          provinceId: "near_me",
-          provinceName: "Gần tôi",
-          userLoc: userLocation,
-          radius: 2000, // 2km mặc định
-        });
-
-        console.log(`✅ Loaded ${results?.length || 0} restaurants near you`);
-        setPlaces(results || []);
-        setSearchMode("nearby");
-
-      } catch (e) {
-        console.error("❌ Initial load error:", e);
-        setPlaces([]);
-      }
-
-      setLoading(false);
-    })();
+    loadPlaces('', 'near_me', null, true);
+    const cancel = () => { generation.current++; };
+    return cancel;
   }, []);
 
-
-  // Handle category selection from AllCategoriesScreen
-  useEffect(() => {
-    // Trigger search when category is selected and location is ready
-    if (route.params?.selectedCategory && searchLocation) {
-      doSearch(route.params.selectedCategory);
-    }
-  }, [route.params?.selectedCategory, searchLocation]);
-
-
-  // ⭐️ THAY THẾ LOGIC TÌM KIẾM ⭐️
-  // ⭐️ MODIFIED: doSearch - Luôn tính radius dựa vào query ⭐️
-  const doSearch = async (text, fromCategory = false) => {
-    setQuery(text);
-    setLoading(true);
-
-    try {
-      const hasQuery = text && text.trim().length > 0;
-
-      // ⭐️ LOGIC RADIUS (CHỈ 2 TRƯỜNG HỢP):
-      // - Có query → 5000m
-      // - Query rỗng → 2000m
-      const finalRadius = hasQuery ? 5000 : 2000;
-
-      console.log(`🔎 doSearch: text="${text}", hasQuery=${hasQuery}, finalRadius=${finalRadius}m`);
-
-      // Gọi searchRestaurants
-      const mapped = await searchRestaurants({
-        query: text || "",
-        provinceId: selectedProvinceId || "near_me",
-        provinceName: selectedProvinceName,
-        userLoc: userLoc,
-        radius: finalRadius,
-      });
-
-      console.log(`✅ doSearch got ${mapped?.length || 0} results`);
-      setPlaces(mapped);
-
-      // ⭐️ ANIMATE MAP LOGIC ⭐️
-      if (mapRef.current && mapped && mapped.length > 0) {
-        const centerLat = searchLocation?.latitude;
-        const centerLon = searchLocation?.longitude;
-
-        if (centerLat && centerLon) {
-          console.log(`🗺️ Animating map to center: [${centerLat}, ${centerLon}]`);
-          mapRef.current.animateToRegion(
-            {
-              latitude: centerLat,
-              longitude: centerLon,
-              latitudeDelta: 0.05,
-              longitudeDelta: 0.05,
-            },
-            500
-          );
-        }
-      } else if (mapRef.current && (!mapped || mapped.length === 0)) {
-        console.warn("⚠️ Không có kết quả tìm kiếm để hiển thị trên map");
-      }
-    } catch (e) {
-      console.warn("doSearch error:", e);
-      setPlaces([]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // xử lí cái danh mục
-  const handleCategoryPress = (name) => {
+  const handleFilterSelect = id => loadPlaces(query,id,userLoc,true);
+  const doSearch = text => loadPlaces(text,selectedProvinceId,userLoc);
+  const handleCategoryPress = name => {
     setSelectedCategory(name);
     doSearch(name);
   };
+  const category = route.params?.selectedCategory;
+  useEffect(() => {
+    if (!category) return;
+    navigation.setParams({ selectedCategory: undefined });
+    handleCategoryPress(category);
+  }, [category]);
 
-  // ⭐️ THÊM HÀM REFRESH MỚI ⭐️
   const handleRefresh = async () => {
+    if (IS_LOCAL) return loadPlaces(query, selectedProvinceId, selectedProvinceId === 'near_me' ? null : userLoc, true);
     setLoading(true);
     try {
-      // Tải lại toàn bộ danh sách (không query, không lọc)
-      const data = await restaurantAPI.getAllRestaurants();
-      setPlaces(data);
-    } catch (e) {
-      console.error("Refresh error:", e);
-      setPlaces([]);
+      setPlaces(await restaurantAPI.getAllRestaurants());
+    } catch (error) {
+      searchFailed(error, handleRefresh);
     } finally {
       setLoading(false);
     }
-  }
+  };
 
   if (loading) {
     return (
@@ -370,6 +248,7 @@ export default function HomeScreen({ navigation, route }) {
         <HomeHeader
           initialQuery={query}
           onSubmitSearch={(q) => doSearch(q)}
+          onAddressSearch={IS_LOCAL ? () => navigation.navigate('Search') : undefined}
           onQueryChange={(t) => setQuery(t)}
           onOpenProfile={() => navigation.navigate("ProfileStack")}
           onOpenFilter={() => setDropdownVisible(true)}
@@ -446,14 +325,14 @@ export default function HomeScreen({ navigation, route }) {
 
               {/* Nearby */}
               <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle}>Gần bạn</Text>
+                <Text style={styles.sectionTitle}>{IS_LOCAL && selectedProvinceId !== 'near_me' ? selectedProvinceName : 'Gần bạn'}</Text>
               </View>
 
               <NearbyList
                 shownPlaces={displayedNearby}
                 onItemPress={(item) => navigation.navigate("RestaurantDetail", { item })}
                 hasMore={Array.isArray(places) && places.length > MAX_NEARBY}
-                onViewMore={() => navigation.navigate('AllRestaurants', { places, userLoc })}
+                onViewMore={() => navigation.navigate('AllRestaurants', { places, userLoc, filters: IS_LOCAL ? activeFilters.current : null })}
               />
 
               <View style={{ height: 60 }} />

@@ -1,10 +1,13 @@
 import React from "react";
-import { View, Text, TouchableOpacity, Image, StyleSheet } from "react-native";
+import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import Animated, { FadeInUp } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
+import {IS_LOCAL} from '../services/apiConfig';
+import RestaurantImage from './RestaurantImage';
 import restaurants from "../data/restaurants.json";
 
 const findImageFromRestaurants = (place) => {
+  if (IS_LOCAL) return place?.image_url || null;
   if (!place?.name) return null;
 
   const matched = restaurants.find(
@@ -36,7 +39,7 @@ export default function NearbyList({ shownPlaces = [], onItemPress, hasMore = fa
               onPress={() => onItemPress(itemWithImage)}
             >
               {imageUri && (
-                <Image
+                <RestaurantImage
                   source={{ uri: imageUri }}
                   style={styles.img}
                 />

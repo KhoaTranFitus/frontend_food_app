@@ -1,17 +1,15 @@
+import RestaurantImage from '../components/RestaurantImage';
+import { IS_MAIN_DEMO, IS_LOCAL } from '../services/apiConfig';
 import React, { useState, useEffect, useCallback } from 'react'; 
 import { ScrollView, View, Text, Image, TouchableOpacity, StyleSheet, Alert, ActivityIndicator, TextInput, FlatList } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapView, { Marker, Polyline } from 'react-native-maps';
-import * as Location from 'expo-location';
+import {getUserLocation} from '../services/homeService';
 import { getRoute } from '../services/tomtomApi.jsx';
 import { Ionicons } from '@expo/vector-icons';
 // BỔ SUNG IMPORTS: useAuth, foodAPI, favoriteAPI VÀ reviewAPI
 import { useAuth } from '../context/AuthContext'; 
 import { foodAPI, favoriteAPI, reviewAPI } from '../services/flaskApi';
-
-
-
-
 
 // ⭐️ ĐỊNH NGHĨA MÀU SẮC (Đồng bộ) ⭐️
 const COLORS = {
@@ -84,7 +82,10 @@ export default function RestaurantDetailScreen({ route, navigation }) {
   const [currentRating, setCurrentRating] = useState(parseFloat(item?.rating) || 0);
 
   const [menu, setMenu] = useState([]);
+  const reviewsRequest = React.useRef(0);
   const [loadingMenu, setLoadingMenu] = useState(true);
+  const [menuError,setMenuError] = useState(false);
+  const [retry,setRetry] = useState(0);
 
   // ⭐️ FIX MAP: HÀM CHUẨN HÓA TỌA ĐỘ ⭐️
   const getCoords = useCallback((data) => {
@@ -100,8 +101,10 @@ export default function RestaurantDetailScreen({ route, navigation }) {
 
   // ⭐️ LOGIC FETCH REVIEWS ⭐️
   const fetchReviews = useCallback(async () => {
+      const id = ++reviewsRequest.current;
       try {
           const result = await reviewAPI.getByRestaurant(restaurantId); 
+          if (id !== reviewsRequest.current) return;
           const loadedReviews = result.reviews || [];
           
           const reviewsWithColors = loadedReviews.map(r => ({
@@ -117,38 +120,26 @@ export default function RestaurantDetailScreen({ route, navigation }) {
           if (result.current_rating !== undefined && result.current_rating !== null) {
               const fetchedRating = parseFloat(result.current_rating);
               setCurrentRating(fetchedRating);
-              console.log("✅ RATING TỪ SERVER:", fetchedRating); 
           }
           
       } catch (e) {
-          console.error("Failed to fetch reviews:", e);
       }
   }, [restaurantId]);
 
 
   useEffect(() => {
-    (async () => {
-      let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status === 'granted') {
-        let loc = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Highest,
-        });
-        setUserLoc({
-          latitude: loc.coords.latitude,
-          longitude: loc.coords.longitude,
-        });
-      }
-      if (restaurantId) {
-          fetchReviews();
-      }
-    })();
-  }, [restaurantId, fetchReviews]); 
+    let active = true;
+    if (restaurantId) fetchReviews();
+    getUserLocation().then(location => { if (active) setUserLoc(location); });
+    return () => { active = false; };
+  }, [restaurantId, fetchReviews]);
 
   // ⭐️ LOGIC LOAD MENU (Đã Fix tên trường dữ liệu) ⭐️
   useEffect(() => {
     const loadMenu = async () => {
       if (!restaurantId) return;
       setLoadingMenu(true);
+      setMenuError(false);
       try {
         const res = await foodAPI.getByRestaurant(restaurantId); 
         let fetchedMenu = [];
@@ -159,14 +150,14 @@ export default function RestaurantDetailScreen({ route, navigation }) {
         
         setMenu(fetchedMenu || []);
       } catch (err) {
-        console.error("Error loading menu:", err);
         setMenu([]);
+        setMenuError(true);
       } finally {
         setLoadingMenu(false);
       }
     };
     loadMenu();
-  }, [restaurantId]);
+  }, [restaurantId, retry]);
   
   useEffect(() => {
     const currentStatus = user?.favorites?.includes(restaurantId);
@@ -183,7 +174,7 @@ export default function RestaurantDetailScreen({ route, navigation }) {
 
       setLoadingFavorite(true);
       try {
-          const result = await favoriteAPI.toggleRestaurantFavorite(restaurantId);
+          const result = await favoriteAPI.toggleRestaurantFavorite(restaurantId,!isFavorite);
           updateUser({ ...user, favorites: result.favorites }); 
           Alert.alert("Thành công", result.message);
       } catch (e) {
@@ -223,6 +214,8 @@ export default function RestaurantDetailScreen({ route, navigation }) {
       return;
     }
     
+    if (isSubmitting) return;
+    reviewsRequest.current++;
     setIsSubmitting(true);
     
     try {
@@ -253,7 +246,6 @@ export default function RestaurantDetailScreen({ route, navigation }) {
         if (newRating !== undefined && newRating !== null) {
             const finalNewRating = parseFloat(newRating);
             setCurrentRating(finalNewRating);
-            console.log("✅ RATING TỪ POST (CẬP NHẬT LOCAL):", finalNewRating);
         }
         
         setUserRating(0);
@@ -263,7 +255,6 @@ export default function RestaurantDetailScreen({ route, navigation }) {
 
     } catch (e) {
         Alert.alert("Lỗi", e.error || "Không thể gửi đánh giá. Vui lòng thử lại.");
-        console.error("Submit Review Error:", e);
     } finally {
         setIsSubmitting(false);
     }
@@ -291,7 +282,6 @@ export default function RestaurantDetailScreen({ route, navigation }) {
               Alert.alert("Thành công", "Đánh giá đã được xóa.");
             } catch (e) {
               Alert.alert("Lỗi", e.error || "Không thể xóa đánh giá.");
-              console.error("Delete Review Error:", e);
             } finally {
               setLoading(false);
             }
@@ -302,14 +292,24 @@ export default function RestaurantDetailScreen({ route, navigation }) {
   };
   
   // ⭐️ KHÔI PHỤC RENDER MENU DẠNG LIST (Theo yêu cầu mới nhất) ⭐️
+  const openDish = dish => {
+    const coords = restaurantCoords;
+    navigation.navigate('FoodDetail', {item:{
+      name:dish.dish_name || dish.name, description:dish.description || 'Chưa có mô tả.',
+      price:dish.price == null ? 'Chưa có giá' : Number(dish.price).toLocaleString('vi-VN') + ' đ',
+      image:item.image_url ? {uri:item.image_url} : undefined,
+      destination:{latitude:coords.lat,longitude:coords.lon},
+    }});
+  };
+
   const renderMenuItem = ({ item }) => (
     <TouchableOpacity 
         key={item.id} 
         style={styles.menuItem} 
-        onPress={() => Alert.alert("Chi tiết món ăn", `${item.dish_name || item.name} - Giá: ${item.price.toLocaleString()} đ`)} 
+        onPress={() => IS_LOCAL ? openDish(item) : Alert.alert("Chi tiết món ăn", `${item.dish_name || item.name} - Giá: ${item.price.toLocaleString()} đ`)}
     >
         <Text style={styles.menuFoodName}>{item.dish_name || item.name}</Text>
-        <Text style={styles.menuPrice}>{item.price ? item.price.toLocaleString() : 0} đ</Text>
+        <Text style={styles.menuPrice}>{item.price == null ? 'Chưa có giá' : item.price.toLocaleString() + ' đ'}</Text>
         <Text style={styles.menuDesc}>{item.description}</Text>
     </TouchableOpacity>
   );
@@ -400,7 +400,7 @@ export default function RestaurantDetailScreen({ route, navigation }) {
 
         <ScrollView contentContainerStyle={styles.scrollContent}>
             {item.image_url && (
-              <Image
+              <RestaurantImage
                 source={{ uri: item.image_url }}
                 style={styles.headerImage}
               />
@@ -412,10 +412,10 @@ export default function RestaurantDetailScreen({ route, navigation }) {
                 
                 <View style={styles.infoRow}>
                     {renderRating()}
-                    <Text style={styles.sub}> • Giờ mở cửa: {item?.open_hours || '09:00 - 22:00'}</Text>
+                    <Text style={styles.sub}> • Giờ mở cửa: {item?.open_hours || 'Chưa cập nhật'}</Text>
                 </View>
 
-                <Text style={styles.sub}>Địa chỉ: {item?.address || 'Địa chỉ không có'}</Text>
+                <Text style={styles.sub}>Địa chỉ: {item?.address || 'Địa chỉ không có'}{IS_LOCAL && item.price_range ? ' • ' + item.price_range : ''}</Text>
 
                 <TouchableOpacity style={styles.cta} onPress={handleNavigate}>
                     <Text style={styles.ctaText}>Chỉ đường</Text>
@@ -426,8 +426,10 @@ export default function RestaurantDetailScreen({ route, navigation }) {
                     <Text style={styles.menuHeader}>Menu</Text>
                     {loadingMenu ? (
                       <ActivityIndicator size="large" color={COLORS.ACCENT} style={{marginTop: 10}} />
-                    ) : menu.length === 0 ? (
-                        <Text style={styles.noReviews}>Menu đang được cập nhật.</Text>
+                    ) : menuError ? (
+                <Text style={styles.noReviews} accessibilityRole="button" onPress={()=>setRetry(n=>n+1)}>Chưa tải được thực đơn. Thử lại</Text>
+              ) : menu.length === 0 ? (
+                        <Text style={styles.noReviews}>Quán chưa cập nhật thực đơn.</Text>
                     ) : (
                       <FlatList
                         data={menu}
@@ -444,9 +446,9 @@ export default function RestaurantDetailScreen({ route, navigation }) {
                     {initialRegion ? (
                         <MapView
                             style={styles.map}
-                            provider="google"
+                            provider={IS_LOCAL ? undefined : "google"}
                             initialRegion={initialRegion}
-                            showsUserLocation={true}
+                            showsUserLocation={!IS_MAIN_DEMO && !!userLoc}
                         >
                             <Marker coordinate={{ latitude: restaurantCoords.lat, longitude: restaurantCoords.lon }} title={item.name} />
                             
