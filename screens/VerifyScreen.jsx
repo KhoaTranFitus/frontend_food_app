@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation, useRoute } from "@react-navigation/native";
+import { IS_LOCAL } from '../services/apiConfig';
 import { authAPI } from "../services/flaskApi";
 
 export default function VerifyScreen() {
@@ -29,9 +30,9 @@ export default function VerifyScreen() {
     setLoading(true);
     try {
       // Gọi API verify email
-      const result = await authAPI.verifyEmail(email, code);
+      const result = await authAPI.verifyEmail(email, code, mode === 'reset_password' ? 'reset' : 'register');
 
-      if (mode === "register") {
+      if (mode === "register" || mode === "verify_email") {
         // Sau khi verify đăng ký thành công -> Login
         Alert.alert("Thành công", "Email xác thực thành công!", [
           { text: "Đăng nhập", onPress: () => navigation.navigate("Login") },
@@ -40,12 +41,11 @@ export default function VerifyScreen() {
         // Sau khi verify reset password -> ChangePassword
           navigation.navigate("ChangePassword", {
               email: email,
-              code: code
+              code: result?.reset_ticket || code
           });
       }
     } catch (error) {
       Alert.alert("Lỗi", error.error || "OTP không đúng hoặc hết hạn");
-      console.error("Verify error:", error);
     } finally {
       setLoading(false);
     }
@@ -53,7 +53,7 @@ export default function VerifyScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <Text style={styles.title}>Xác thực OTP</Text>
-      <Text style={styles.subtitle}>Mã OTP đã gửi tới email: {email}</Text>
+      <Text style={styles.subtitle}>{IS_LOCAL ? 'Mã OTP trong Mailpit trên laptop · ' : 'Mã OTP đã gửi tới email: '}{email}</Text>
 
       <TextInput
         style={styles.input}

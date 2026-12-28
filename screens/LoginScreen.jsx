@@ -15,6 +15,8 @@ import { useNavigation } from "@react-navigation/native";
 import { useAuth } from "../context/AuthContext";
 import { authAPI } from '../services/flaskApi';
 
+import { IS_MAIN_DEMO, IS_LOCAL } from '../services/apiConfig';
+
 export default function LoginScreen() {
     const navigation = useNavigation();
     const { login } = useAuth();
@@ -40,13 +42,11 @@ export default function LoginScreen() {
         setLoading(true);
         try {
             const result = await authAPI.login(email, password);
-            console.log('Login success:', result);
 
             if (login) {
                 await login();
             }
         } catch (error) {
-            console.error('Login error:', error);
 
             const msg = error.error || error.message || 'Đăng nhập thất bại';
 
@@ -71,7 +71,9 @@ export default function LoginScreen() {
         }
     };
 
+    const demoNotice = () => setErrorMessage("Bản thử chỉ dùng an@demo.test hoặc binh@demo.test.");
     const handleForgotPassword = async () => {
+        if (IS_MAIN_DEMO) return demoNotice();
         if (!email) {
             setErrorMessage("Vui lòng nhập email để lấy lại mật khẩu.");
             return;
@@ -82,12 +84,11 @@ export default function LoginScreen() {
 
         try {
             // 1. Gọi API gửi mail
-            console.log("Đang gửi yêu cầu quên mật khẩu cho:", email);
             await authAPI.forgotPassword(email);
 
             // 2. Nếu thành công -> Chuyển sang màn hình Verify
             // Alert cho người dùng biết để check mail
-            alert("Mã xác thực đã được gửi tới email của bạn!");
+            alert(IS_LOCAL ? "Kiểm tra mã trong Mailpit trên laptop." : "Mã xác thực đã được gửi tới email của bạn!");
 
             navigation.navigate("Verify", {
                 mode: "reset_password", // Chế độ này bên VerifyScreen sẽ hiện ô nhập Code + Pass mới
@@ -95,7 +96,6 @@ export default function LoginScreen() {
             });
 
         } catch (error) {
-            console.error("Lỗi quên mật khẩu:", error);
             setErrorMessage(error.error || "Không thể gửi mã xác thực. Vui lòng thử lại.");
         } finally {
             setLoading(false);
@@ -157,6 +157,8 @@ export default function LoginScreen() {
 
                     <TouchableOpacity
                         style={[styles.loginBtn, loading && { opacity: 0.6 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel="LOGIN"
                         onPress={handleLogin}
                         disabled={loading}
                     >
@@ -169,7 +171,7 @@ export default function LoginScreen() {
 
                     <View style={styles.bottomRow}>
                         <Text style={styles.smallText}>Don’t have an account? </Text>
-                        <TouchableOpacity onPress={() => navigation.navigate("Register")}>
+                        <TouchableOpacity onPress={IS_MAIN_DEMO ? demoNotice : () => navigation.navigate("Register")}>
                             <Text
                                 style={[
                                     styles.smallText,

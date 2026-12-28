@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
+import { IS_LOCAL } from '../services/apiConfig';
 import { authAPI } from '../services/flaskApi';
 
 export default function RegisterScreen() {
@@ -51,7 +52,7 @@ export default function RegisterScreen() {
             const result = await authAPI.register(email, password, name);
 
             // Nếu thành công thì vẫn nên dùng Alert hoặc chuyển trang, vì nó là thông báo tích cực
-            Alert.alert("Thành công", "Đăng ký thành công! Vui lòng xác thực email.", [
+            Alert.alert("Thành công", IS_LOCAL ? "Nhập mã trong Mailpit trên laptop." : "Đăng ký thành công! Vui lòng xác thực email.", [
                 {
                     text: "Xác thực",
                     onPress: () => navigation.navigate("Verify", { email, mode: "register" }),

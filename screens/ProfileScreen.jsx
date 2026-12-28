@@ -1,11 +1,12 @@
 import React, { useState, useCallback, useContext } from "react"; // 1. Thêm useContext
 import {
-    View, Text, Image, TouchableOpacity, StyleSheet, ScrollView, Modal
+    Alert, View, Text, Image, TouchableOpacity, StyleSheet, ScrollView, Modal
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { IS_MAIN_DEMO } from '../services/apiConfig';
+import AsyncStorage from '../services/sessionStorage';
 import { AuthContext } from "../context/AuthContext"; // 2. Import AuthContext
 export default function ProfileScreen() {
     const navigation = useNavigation();
@@ -30,7 +31,6 @@ export default function ProfileScreen() {
                         setProfile(JSON.parse(jsonValue));
                     }
                 } catch (error) {
-                    console.error("Lỗi load profile:", error);
                 }
             };
             loadProfile();
@@ -46,7 +46,6 @@ export default function ProfileScreen() {
 
             // KHÔNG DÙNG navigation.reset(...) Ở ĐÂY NỮA
         } catch (error) {
-            console.log("Lỗi logout:", error);
         }
     };
     return (
@@ -78,7 +77,9 @@ export default function ProfileScreen() {
 
                     <TouchableOpacity
                         style={styles.editButton}
-                        onPress={() => navigation.navigate("EditProfile")}>
+                        onPress={() => IS_MAIN_DEMO
+                            ? Alert.alert("Hồ sơ mẫu", "Chỉnh sửa hồ sơ chỉ dành cho tài khoản thật.")
+                            : navigation.navigate("EditProfile")}>
                         <Ionicons name="pencil" size={16} color="black" />
                         <Text style={styles.editButtonText}> Chỉnh sửa hồ sơ</Text>
                     </TouchableOpacity>

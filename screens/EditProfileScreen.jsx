@@ -6,8 +6,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import AsyncStorage from '@react-native-async-storage/async-storage'; // <--- NHỚ IMPORT CÁI NÀY
+import AsyncStorage from '../services/sessionStorage'; // <--- NHỚ IMPORT CÁI NÀY
 import { useNavigation } from '@react-navigation/native';
+import { IS_LOCAL } from '../services/apiConfig';
 import { userAPI, authAPI } from '../services/flaskApi';
 
 export default function EditProfileScreen() {
@@ -43,14 +44,12 @@ export default function EditProfileScreen() {
                 setAvatar(user.avatar_url);
             }
         } catch (e) {
-            console.log("Chưa load được user", e);
         }
     };
 
     // --- FIX LỖI AVATAR (Bản an toàn hơn) ---
     const pickImage = async () => {
         try {
-            console.log("Đang xin quyền...");
             const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
 
             if (status !== 'granted') {
@@ -58,12 +57,11 @@ export default function EditProfileScreen() {
                 return;
             }
 
-            console.log("Đang mở thư viện ảnh...");
 
             // FIX LỖI 1: Dùng string 'Images' thay vì Enum để tránh lỗi undefined
             // FIX LỖI 2: quality = 0.2 (Rất thấp) để ảnh nhẹ, ko bị tràn RAM
             let result = await ImagePicker.launchImageLibraryAsync({
-                mediaTypes: 'Images',
+                mediaTypes: ['images'],
                 allowsEditing: true, // Cố gắng cho user cắt ảnh vuông
                 aspect: [1, 1],
                 quality: 0.2, // <--- CHÌA KHÓA ĐỂ KO CRASH: Giảm xuống thấp nhất có thể
@@ -71,10 +69,9 @@ export default function EditProfileScreen() {
             });
 
             if (!result.canceled) {
-                console.log("Đã chọn ảnh xong!");
 
                 // Kiểm tra xem ảnh có quá to không, nếu chuỗi quá dài thì cảnh báo
-                if (result.assets[0].base64.length > 5000000) { // > 5MB text
+                if (!result.assets[0].base64 || result.assets[0].base64.length > (IS_LOCAL ? 1499900 : 5000000)) {
                     Alert.alert("Ảnh quá lớn", "Vui lòng chọn ảnh khác nhẹ hơn.");
                     return;
                 }
@@ -83,7 +80,6 @@ export default function EditProfileScreen() {
                 setAvatar(base64Img);
             }
         } catch (error) {
-            console.log("Lỗi pickImage:", error);
             // Không hiện Alert lỗi nữa để tránh spam popup nếu crash ngầm
         }
     };
@@ -147,17 +143,16 @@ export default function EditProfileScreen() {
         setLoading(true);
         try {
             // 1. Verify trên Server
-            await authAPI.verifyEmail(newEmail, verifyCode);
+            await authAPI.verifyEmail(newEmail.trim(), verifyCode, 'email');
 
             // 2. --- QUAN TRỌNG: CẬP NHẬT NGAY VÀO ASYNC STORAGE ---
             const currentUserJSON = await AsyncStorage.getItem('user_data');
             if (currentUserJSON) {
                 const currentUser = JSON.parse(currentUserJSON);
                 // Cập nhật email mới vào bộ nhớ tạm
-                currentUser.email = newEmail;
+                currentUser.email = newEmail.trim().toLowerCase();
                 // Lưu ngược lại
                 await AsyncStorage.setItem('user_data', JSON.stringify(currentUser));
-                console.log("Đã cập nhật AsyncStorage với email mới:", newEmail);
             }
             // -------------------------------------------------------
 

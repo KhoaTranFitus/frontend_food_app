@@ -55,7 +55,6 @@ export default function ChangePasswordScreen() {
                 { text: "Đăng nhập", onPress: () => navigation.navigate("Login") },
             ]);
         } catch (error) {
-            console.log(error); // Log để debug xem lỗi gì
             Alert.alert("Lỗi", error.error || "Không thể đổi mật khẩu");
         } finally {
             setLoading(false);
