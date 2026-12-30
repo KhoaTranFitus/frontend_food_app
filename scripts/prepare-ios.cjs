@@ -25,7 +25,7 @@ function run(exe, args) {
 }
 for(const file of ['app.json','babel.config.js','DemoApp.jsx','context/AuthContext.js',
   'components/RoutePlannerModal.jsx','services/flaskApi.jsx','services/apiConfig.js','services/demoClient.js',
-  'services/location.js','services/mainDemo.js','services/sessionStorage.js',
+  'services/location.js','services/street.js','services/mainDemo.js','services/sessionStorage.js',
   'utils/routePlan.js','services/reliability.js',
   'package.json','package-lock.json']){
   const from = file.startsWith('package') ? (sdk58 ? 'tools/ios58' : 'tools/ios54') : '.';
