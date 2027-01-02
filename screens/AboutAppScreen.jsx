@@ -19,16 +19,6 @@ export default function AboutAppScreen() {
     { name: "Đoàn Minh Triết" },
   ];
 
-  const id = [
-    "24127426",
-    "24127339",
-    "24127101",
-    "24127571",
-    "24127370",
-    "24127064",
-    "24127127"
-  ]
-
   return (
     <View style={styles.container}>
       
@@ -60,7 +50,6 @@ export default function AboutAppScreen() {
         {members.map((member, index) => (
           <View key={index} style={styles.memberCard}>
             <Text style={styles.memberName}>{member.name}</Text>
-            <Text style={styles.memberPlaceholder}>MSSV: {id[index]}</Text>
           </View>
         ))}
 
@@ -141,11 +130,5 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "bold",
     color: "#000",
-  },
-  memberPlaceholder: {
-    marginTop: 4,
-    fontSize: 14,
-    color: "#555",
-    fontStyle: "italic",
   },
 });
