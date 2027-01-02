@@ -1,3 +1,31 @@
+# FoodApp · Expo client
+
+The team project lets people discover restaurants, save favorites and plan a route. The operations assistant runs separately on the laptop. The original mobile screens and API contract remain unchanged in Phase 4.
+
+## Reproduce a routing issue
+
+Use Node 22.20, the locked dependencies and Expo SDK 58. Keep the backend and mobile repositories side by side. From a fresh mobile checkout run `npm ci` once with package access. With dependencies present, start with these local checks.
+
+~~~powershell
+npm run lint
+npm test -- --ci
+npm run test:contract
+~~~
+
+For local mobile development, start the matching FoodApp backend first. The backend's `scripts/main.ps1 -Action start` uses the demo on port 15535. The mobile command is `npm run start:demo`. The fuller local profile uses `scripts/local.ps1 -Action start` on port 15536 with prepared local services. Its mobile command is `npm run start:local`. Review the profile prerequisites before starting either stack. Bundling with `npm run bundle:main` or `npm run bundle:local` checks JavaScript packaging only.
+
+On a physical iPhone, localhost points to the phone. The commands above default to loopback on the laptop. Use a separately authorized and paired test session with compatible Expo Go, the correct backend profile and fresh credentials. Previous QR codes and pairing codes have expired. Do not put service keys in Expo variables. Use test accounts, synthetic data and sample locations only.
+
+1. Open the original map and choose a single restaurant. With test GPS enabled, verify that directions start at the device. Cancel and change the selected restaurant.
+2. Plan a three-stop route from favorites. Confirm the displayed order, route segments and total distance. Test denied location separately.
+3. During a controlled directions failure, look for retained markers, no stale or shortcut line, and recovery on retry. Copy the support code if offered. Do not share GPS, OTPs or personal screenshots.
+4. If the plan is incomplete despite a 200 response, check the operations guide in the [backend project](https://github.com/KhoaTranFitus/backend_food_app/tree/codex/foodapp-reliability). Open `../backend_food_app/docs/operations/README.md` in the local workspace.
+
+The release lab for simulated incidents is isolated from the phone stack. Use the local test cases for routing behavior. The assistant is a developer tool and adds no mobile controls. Prior device acceptance is documented separately from automated regression tests.
+
+<details>
+<summary>Earlier team UI reference and integration notes</summary>
+
 # Food App - Frontend (React Native Expo)
 
 A modern, feature-rich mobile food discovery application built with React Native and Expo. This app helps users find restaurants, explore dishes, get personalized recommendations, and interact with an AI-powered chatbot.
@@ -279,3 +307,5 @@ This project is part of a private food app system.
 ---
 
 **Made with React Native & Expo**
+
+</details>
